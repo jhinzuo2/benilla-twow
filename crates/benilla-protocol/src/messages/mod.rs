@@ -362,7 +362,10 @@ pub const LANGUAGE_ADDON: u32 = 0xFFFF_FFFF;
 /// Language Orcish, the rest 668 Language Common (`playercreateinfo_spell`).
 pub fn faction_language(race: u8) -> u32 {
     match race {
-        2 | 5 | 6 | 8 => LANGUAGE_ORCISH, // orc, undead, tauren, troll
+        // 9 is Turtle WoW's Goblin, a Horde race: its `playercreateinfo_spell` row grants Orcish
+        // (669), and answering Common for it made the server refuse every line the client sent
+        // ("You don't know that language").
+        2 | 5 | 6 | 8 | 9 => LANGUAGE_ORCISH, // orc, undead, tauren, troll, goblin
         _ => LANGUAGE_COMMON,             // human, dwarf, night elf, gnome
     }
 }

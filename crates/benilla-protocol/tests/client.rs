@@ -20,7 +20,8 @@ fn faction_language_per_race() {
             "alliance race {race}"
         );
     }
-    for race in [2u8, 5, 6, 8] {
+    // Race 9 is Turtle WoW's Goblin: its create row grants Orcish, like the other Horde races.
+    for race in [2u8, 5, 6, 8, 9] {
         assert_eq!(
             messages::faction_language(race),
             messages::LANGUAGE_ORCISH,
