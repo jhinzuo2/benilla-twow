@@ -197,6 +197,83 @@ pub(super) fn drain_chat_input(
                 ParsedChat::Random { min, max } => {
                     let _ = commands.0.send(ClientCommand::RandomRoll { min, max });
                 }
+                // `/fire`: the server ends a hire only by name (`.bot remove <name>`), so without
+                // one the roster supplies it — a single companion needs no typing, and a party of
+                // several asks instead of firing the wrong member.
+                ParsedChat::Fire { name } => {
+                    let named = name.unwrap_or_default();
+                    let named = named.trim();
+                    let resolve = |group: &crate::ui_party::GroupState| -> Result<String, String> {
+                        if !named.is_empty() {
+                            return Ok(named.to_string());
+                        }
+                        match group.members.as_slice() {
+                            [] => Err("fire: no one in the party to dismiss".to_string()),
+                            [only] => Ok(only.name.clone()),
+                            many => {
+                                let names: Vec<&str> =
+                                    many.iter().map(|m| m.name.as_str()).collect();
+                                Err(format!(
+                                    "fire: {} in the party — /fire <name>",
+                                    names.join(" / ")
+                                ))
+                            }
+                        }
+                    };
+                    match resolve(&group) {
+                        Ok(who) => {
+                            let text = format!(".bot remove {who}");
+                            chat_log.push_event(super::event::ChatEvent::text_only(
+                                super::event::ChatEventKind::System,
+                                format!("fire: {text}"),
+                            ));
+                            let _ = commands.0.send(ClientCommand::Chat {
+                                kind: super::super::net::ChatKind::Say,
+                                target: None,
+                                text,
+                                language: None,
+                            });
+                        }
+                        Err(said) => chat_log.push_event(super::event::ChatEvent::text_only(
+                            super::event::ChatEventKind::System,
+                            said,
+                        )),
+                    }
+                }
+                // `/hire`: the server's fast hire path, which works away from a recruiter
+                // (`AiPlayerbot.HireAnywhere`). The class is picked here; the level is ours.
+                ParsedChat::Hire { class } => {
+                    const CLASSES: [&str; 9] = [
+                        "warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage",
+                        "warlock", "druid",
+                    ];
+                    let class = class.unwrap_or_else(|| {
+                        let tick = now_tick() as usize;
+                        CLASSES[tick % CLASSES.len()].to_string()
+                    });
+                    let level = self_store
+                        .iter()
+                        .next()
+                        .and_then(|s| s.0.unit_level())
+                        .unwrap_or(0);
+                    let text = if level > 0 {
+                        format!(".bot hire {class} level={level}")
+                    } else {
+                        format!(".bot hire {class}")
+                    };
+                    // Say what went out: a hire the server refuses replies on its own, but a line
+                    // that never left looks exactly like a command the client did not know.
+                    chat_log.push_event(super::event::ChatEvent::text_only(
+                        super::event::ChatEventKind::System,
+                        format!("hire: {text}"),
+                    ));
+                    let _ = commands.0.send(ClientCommand::Chat {
+                        kind: super::super::net::ChatKind::Say,
+                        target: None,
+                        text,
+                        language: None,
+                    });
+                }
                 ParsedChat::Played => {
                     let _ = commands.0.send(ClientCommand::PlayedTime);
                 }
@@ -1260,5 +1337,21 @@ pub(super) fn emote_gate(
             emote_send_eligible(flags, stand_state, swimming, move_flags)
         }
         _ => EmoteGate::Suppressed,
+    }
+}
+
+/// A cheap changing number for a random pick: the browser clock on wasm (where `std::time`
+/// panics as unimplemented), the system clock everywhere else.
+fn now_tick() -> u32 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as u32
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
     }
 }

@@ -51,6 +51,10 @@ pub(in crate::ui_chat) enum ParsedChat {
     Reaction { name: Option<String> },
     /// `/help`.
     Help,
+    /// `/hire [class]`: a companion at our own level, random class when none is named.
+    Hire { class: Option<String> },
+    /// `/fire [name]`: end a hire; without a name, the party's single member.
+    Fire { name: Option<String> },
     /// An `EmotesText` command (`/wave` is 101), sent as `CMSG_TEXT_EMOTE` at the selection.
     TextEmote { text_id: u32, arg: Option<String> },
     /// `/castvis`: a locally synthesized [`crate::creature_anim::CastEvent`], at the selection
@@ -128,6 +132,23 @@ pub(in crate::ui_chat) fn parse_line(table: &SlashCommands, line: &str) -> Parse
             arg: (!args.is_empty()).then(|| args.to_string()),
         },
         Some(Command::Dev(dev)) => dev_command(dev, args),
+        Some(Command::Player(super::super::commands::PlayerCmd::Hire)) => {
+            // `.bot remove` needs a name even with one companion in the party; `/hire remove` is the
+            // spelling that reads naturally in a chat box and lands on the same arm as `/fire`.
+            match args.split_once(char::is_whitespace) {
+                Some(("remove", rest)) if !rest.trim().is_empty() => ParsedChat::Fire {
+                    name: Some(rest.trim().to_string()),
+                },
+                Some(("remove", _)) => ParsedChat::Fire { name: None },
+                _ if args.trim() == "remove" => ParsedChat::Fire { name: None },
+                _ => ParsedChat::Hire {
+                    class: (!args.is_empty()).then(|| args.to_string()),
+                },
+            }
+        }
+        Some(Command::Player(super::super::commands::PlayerCmd::Fire)) => ParsedChat::Fire {
+            name: (!args.trim().is_empty()).then(|| args.trim().to_string()),
+        },
         // `HELP_TEXT_SIMPLE`'s case, after the drain offers the line to `SlashCmdList`.
         None => ParsedChat::Unknown,
     }

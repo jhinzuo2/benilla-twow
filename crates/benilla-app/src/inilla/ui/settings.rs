@@ -22,6 +22,9 @@ pub(super) fn show(
     data: &DataState,
     pad: &PadHud,
     build: &BuildId,
+    cvars: &mut crate::cvars::Cvars,
+    group: &crate::ui_party::GroupState,
+    synth: &mut crate::inilla::synth::Synth,
 ) {
     ui.horizontal_wrapped(|ui| {
         for (tab, label) in [
@@ -29,6 +32,7 @@ pub(super) fn show(
             (SettingsTab::Touch, "Touch"),
             (SettingsTab::Controller, "Controller"),
             (SettingsTab::Audio, "Audio"),
+            (SettingsTab::Bots, "Bots"),
             (SettingsTab::Debug, "Debug"),
             (SettingsTab::About, "About"),
         ] {
@@ -46,9 +50,10 @@ pub(super) fn show(
     ui.separator();
     egui::ScrollArea::vertical().show(ui, |ui| match overlay.tab {
         SettingsTab::General => general(ui, inilla),
-        SettingsTab::Touch => touch(ui, overlay, inilla),
+        SettingsTab::Touch => touch(ui, overlay, inilla, cvars),
         SettingsTab::Controller => controller(ui, inilla, pad),
         SettingsTab::Audio => audio(ui, inilla),
+        SettingsTab::Bots => bots(ui, group, synth),
         SettingsTab::Debug => debug(ui, overlay, inilla),
         SettingsTab::About => about(ui, inilla, data, build),
     });
@@ -100,7 +105,7 @@ fn general(ui: &mut egui::Ui, k: &mut Inilla) {
     hint(ui, "Game windows stop where the Dynamic Island (or the notch) begins, on whichever side it is; the world still fills the screen, and the menu buttons sit beside the island.");
 }
 
-fn touch(ui: &mut egui::Ui, overlay: &mut Overlay, k: &mut Inilla) {
+fn touch(ui: &mut egui::Ui, overlay: &mut Overlay, k: &mut Inilla, cvars: &mut crate::cvars::Cvars) {
     let l = &mut k.layout;
     ui.checkbox(&mut l.enabled, "Show the touch controls");
     ui.checkbox(
@@ -147,6 +152,18 @@ fn touch(ui: &mut egui::Ui, overlay: &mut Overlay, k: &mut Inilla) {
         &mut f.drag_turns_character,
         "Dragging turns the character with the camera",
     );
+    // Auto loot lives in the client's CVars (`autoLootDefault`, the 1.12-era shift gesture's later
+    // name), so the switch writes the same row `/console autoLootDefault 1` would.
+    let mut auto_loot = cvars
+        .get("autoLootDefault")
+        .is_some_and(|v| !v.is_empty() && v != "0");
+    if ui
+        .checkbox(&mut auto_loot, "Loot everything with one tap (auto loot)")
+        .changed()
+    {
+        let _ = cvars.set("autoLootDefault", if auto_loot { "1" } else { "0" });
+    }
+    hint(ui, "On: one tap on a corpse takes every item. Off: hold Shift while looting, as 1.12 does.");
     row(ui, "Long press (right click)", |ui| {
         ui.add(egui::Slider::new(&mut f.long_press_ms, 250..=900).suffix(" ms"));
     });
@@ -162,7 +179,7 @@ fn touch(ui: &mut egui::Ui, overlay: &mut Overlay, k: &mut Inilla) {
     });
     hint(ui, "Steer turns the character and the camera with it, like the A and D keys; strafe side-steps, like Q and E. Forward and back walk either way.");
     hint(ui, "Hold jump for the hub: slide to a view on the inner arc or a window on the outer one and let go. Hold any other button to see what it does; letting go then does nothing.");
-    hint(ui, "On the world: tap = select, double tap or long press = interact/attack, drag = look, pinch = zoom. On a window: tap = click, long press = right click, drag = move items, two fingers = scroll.");
+    hint(ui, "On the world: tap = select, double tap or long press = interact/attack, drag = look, pinch = zoom (switchable above). On a window: tap = click, long press = right click, drag = move items, two fingers = scroll.");
 }
 
 /// Every binding a controller button can take, for the picker.
@@ -389,4 +406,62 @@ fn about(ui: &mut egui::Ui, k: &mut Inilla, data: &DataState, build: &BuildId) {
         k.layout = default_layout();
         k.pad = PadProfile::default();
     }
+}
+
+/// **Bots**: the server's hired companions, one tap each. Every button pushes the same chat line a
+/// typed `/hire` or `/fire` would, so the roster, the level and the name all resolve on the paths
+/// the chat box already exercised.
+fn bots(ui: &mut egui::Ui, group: &crate::ui_party::GroupState, synth: &mut crate::inilla::synth::Synth) {
+    const CLASSES: [&str; 9] = [
+        "warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid",
+    ];
+    ui.label(egui::RichText::new("Hire a companion").strong());
+    hint(
+        ui,
+        "Hired at your own level, and it leaves for good when dismissed: the server deletes its \
+         character and keeps the fee.",
+    );
+    if ui
+        .add(egui::Button::new("Random class").min_size(egui::vec2(200.0, 44.0)))
+        .clicked()
+    {
+        synth.chat("/hire".to_string());
+    }
+    ui.horizontal_wrapped(|ui| {
+        for class in CLASSES {
+            if ui
+                .add(egui::Button::new(class).min_size(egui::vec2(96.0, 40.0)))
+                .clicked()
+            {
+                synth.chat(format!("/hire {class}"));
+            }
+        }
+    });
+    ui.separator();
+    ui.label(egui::RichText::new("Party").strong());
+    if group.members.is_empty() {
+        hint(ui, "Nobody in the party yet: hire one above and it joins you.");
+        return;
+    }
+    let members: Vec<(String, bool)> = group
+        .members
+        .iter()
+        .map(|m| (m.name.clone(), m.listed_online()))
+        .collect();
+    for (name, online) in members {
+        ui.horizontal(|ui| {
+            let mut label = egui::RichText::new(&name).size(17.0);
+            if !online {
+                label = label.weak();
+            }
+            ui.label(label);
+            if ui
+                .add(egui::Button::new(egui::RichText::new("Dismiss").color(GOLD)).min_size(egui::vec2(120.0, 40.0)))
+                .clicked()
+            {
+                synth.chat(format!("/fire {name}"));
+            }
+        });
+    }
+    hint(ui, "Dismiss only works on a hired companion; a real player in the party is refused by the server.");
 }

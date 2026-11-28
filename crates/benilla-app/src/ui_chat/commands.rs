@@ -178,6 +178,31 @@ pub(crate) enum Command {
     Emote { text_id: u32 },
     /// One of benilla's own instruments.
     Dev(DevCmd),
+    /// One of the player-facing commands benilla's layer adds (`/hire`).
+    Player(PlayerCmd),
+}
+
+/// The commands benilla's own layer adds on top of the reference's table; a player build answers
+/// them, unlike the dev instruments above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlayerCmd {
+    /// `/hire [class]`: hire a companion at the player's own level, with a random class when none
+    /// is named. The stock `/invite` takes a player name, so the companion shortcut needs its own.
+    Hire,
+    /// `/fire [name]`: end a hire — the server's `.bot remove <name>`, which needs a name even when
+    /// the party holds a single companion, so the client supplies it from the roster.
+    Fire,
+}
+
+impl PlayerCmd {
+    fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::Hire => &["hire", "invitebot"],
+            Self::Fire => &["fire", "unhire"],
+        }
+    }
+
+    const ALL: [Self; 2] = [Self::Hire, Self::Fire];
 }
 
 /// The built table: alias (lowercase, no leading `/`) → command.
@@ -231,7 +256,14 @@ impl SlashCommands {
         }
         let emote_aliases = by_alias.len() - slash_aliases;
 
-        // 3 · the dev instruments, dev builds only; a player build answers them as unknown.
+        // 3 · benilla's player-facing commands: always on, after the reference's own aliases.
+        for player in PlayerCmd::ALL {
+            for alias in player.aliases() {
+                insert(&mut by_alias, alias, Command::Player(player));
+            }
+        }
+
+        // 4 · the dev instruments, dev builds only; a player build answers them as unknown.
         let before_dev = by_alias.len();
         if crate::run_mode::dev_affordances() {
             for dev in DevCmd::ALL {
@@ -266,6 +298,19 @@ fn insert(map: &mut HashMap<String, Command>, alias: &str, cmd: Command) {
 /// The dev instruments as `SlashCmdList` rows (`BENILLA_<COMMAND>`), so a typed one reaches the
 /// drain through the stock `ChatEdit_ParseText`; registered on a freshly loaded VM in a build with
 /// dev affordances only, so a player build answers them `HELP_TEXT_SIMPLE`, as 1.12 does.
+/// benilla's player-facing rows as `SlashCmdList` entries, so a typed one reaches the drain
+/// through the stock `ChatEdit_ParseText`.
+pub(crate) fn register_player_commands(script: &benilla_ui::script::UiScript) {
+    for cmd in PlayerCmd::ALL {
+        let aliases: Vec<String> = cmd.aliases().iter().map(|a| format!("/{a}")).collect();
+        let aliases: Vec<&str> = aliases.iter().map(String::as_str).collect();
+        let key = format!("BENILLA_{}", cmd.aliases()[0].to_ascii_uppercase());
+        if let Err(e) = script.register_host_slash_command(&key, &aliases) {
+            warn!("chat: registering /{}: {e}", cmd.aliases()[0]);
+        }
+    }
+}
+
 pub(crate) fn register_dev_commands(script: &benilla_ui::script::UiScript, dev: bool) {
     if !dev {
         return;
