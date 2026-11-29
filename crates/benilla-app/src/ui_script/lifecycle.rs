@@ -692,6 +692,8 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
                         script,
                         crate::run_mode::dev_affordances(),
                     );
+                    // benilla's player rows (`/hire`), in every build.
+                    crate::ui_chat::commands::register_player_commands(script);
                     // The new VM's zoom cells from the persisted CVars, which the reference's statics hold
                     // across the load; the world entry's minimap initializer reseeds them from the CVars
                     // again.

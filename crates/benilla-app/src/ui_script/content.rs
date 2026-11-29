@@ -3,6 +3,10 @@
 //! A dev build reads the source tree first, so an edit needs no recompile.
 
 /// The shipped UI tree: `layer.toc` and every file of ours it names.
+/// Cargo's incremental key is this file, not the assets it pulls in, so bump this whenever
+/// `assets/ui` changes, to force the `include_dir!` to be re-expanded.
+const UI_LAYER_REV: u32 = 2; // /hire (BENILLA_HIRE) added
+
 static UI: include_dir::Dir<'_> = include_dir::include_dir!("$CARGO_MANIFEST_DIR/assets/ui");
 
 /// The text of one shipped UI file, by path relative to `assets/ui`; the basename fallback for a
