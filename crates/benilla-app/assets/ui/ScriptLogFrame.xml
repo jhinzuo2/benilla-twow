@@ -382,6 +382,8 @@
         -- `/console reloadui`); kept because it lets a player reload the interface after toggling
         -- addons.
         SLASH_BENILLA_RELOAD1 = "/reload"
+
+
         SlashCmdList["BENILLA_RELOAD"] = function()
             ReloadUI()
         end
@@ -397,5 +399,6 @@
                 BenillaScriptLog_Toggle()
             end
         end
+
     ]]></Script>
 </Ui>

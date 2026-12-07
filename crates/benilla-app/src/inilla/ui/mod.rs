@@ -37,6 +37,7 @@ pub(crate) enum SettingsTab {
     Touch,
     Controller,
     Audio,
+    Bots,
     Debug,
     About,
 }
@@ -230,6 +231,9 @@ fn draw_panels(
     safe: Res<super::platform::SafeArea>,
     pad: Res<super::pad::PadHud>,
     build: Res<benilla_world::build_id::BuildId>,
+    mut cvars: ResMut<crate::cvars::Cvars>,
+    group: Res<crate::ui_party::GroupState>,
+    mut synth: ResMut<super::synth::Synth>,
 ) -> Result {
     let Some(panel) = overlay.panel else {
         return Ok(());
@@ -257,7 +261,10 @@ fn draw_panels(
                         launcher::show(ui, &mut overlay, &mut inilla, &mut queue, &data)
                     }
                     Panel::Settings => {
-                        settings::show(ui, &mut overlay, &mut inilla, &data, &pad, &build)
+                        settings::show(
+                            ui, &mut overlay, &mut inilla, &data, &pad, &build, &mut cvars, &group,
+                            &mut synth,
+                        )
                     }
                     Panel::Logs => logs::show(ui, &mut overlay),
                     Panel::Editor => {}
