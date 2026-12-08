@@ -216,19 +216,71 @@ fn save_on_exit(
     }
 }
 
+/// The pose a settle save last wrote, and how long the current values have stood: a pinch or a
+/// drag that has come to rest is written without waiting for the logout or quit a kill never
+/// delivers (the app is terminated under an update, so `OnExit(InWorld)` does not run and the
+/// session's zoom and pitch are lost).
+#[derive(Resource, Default)]
+pub(super) struct PoseSettle {
+    /// The values last looked at, so a change restarts the clock.
+    seen: Option<(f32, f32)>,
+    /// What the file already holds.
+    written: Option<(f32, f32)>,
+    quiet: f32,
+}
+
+/// How long the pose stands unchanged before it is written, s: long enough that a pinch in flight
+/// writes once instead of every frame, short enough that a kill loses nothing.
+const SETTLE_SECS: f32 = 1.5;
+
+fn save_when_settled(
+    time: Res<Time>,
+    file: Res<CameraPoseFile>,
+    rig: Res<CameraControl>,
+    cam: Query<&FlyCam, With<WorldCamera>>,
+    mut settle: ResMut<PoseSettle>,
+) {
+    let Ok(cam) = cam.single() else {
+        return;
+    };
+    if file.path.is_none() {
+        return; // never loaded: a glue-only run or a hermetic capture
+    }
+    let cur = (rig.target_distance, cam.pitch);
+    if settle.written == Some(cur) {
+        return;
+    }
+    if settle.seen != Some(cur) {
+        settle.seen = Some(cur);
+        settle.quiet = 0.0;
+        return;
+    }
+    settle.quiet += time.delta_secs();
+    if settle.quiet >= SETTLE_SECS {
+        save(&file, &rig, cam.pitch);
+        settle.written = Some(cur);
+        settle.quiet = 0.0;
+    }
+}
+
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<CameraPoseFile>()
+        .init_resource::<PoseSettle>()
         .add_systems(
             Update,
-            // Ahead of the frame's input records and packets: the reference reads the file as the
-            // world frame constructs its camera at the interface load (`0x481b4e` → `0x50c0e0`,
-            // `LoadSettings 0x50c5a0` at `0x50c3ea`), before any listener, and `SaveView` reads
-            // what it restores inside its call (`0x50fa30`). A capture resolves no state path, so
-            // this is inert there.
-            load_camera_pose
-                .before(crate::ui_script::UiInput)
-                .before(super::control)
-                .in_set(InWorldGated),
+            (
+                // A pose at rest, written before a kill can take it.
+                save_when_settled.in_set(InWorldGated),
+                // Ahead of the frame's input records and packets: the reference reads the file as
+                // the world frame constructs its camera at the interface load (`0x481b4e` →
+                // `0x50c0e0`, `LoadSettings 0x50c5a0` at `0x50c3ea`), before any listener, and
+                // `SaveView` reads what it restores inside its call (`0x50fa30`). A capture
+                // resolves no state path, so this is inert there.
+                load_camera_pose
+                    .before(crate::ui_script::UiInput)
+                    .before(super::control)
+                    .in_set(InWorldGated),
+            ),
         )
         .add_systems(OnExit(ClientState::InWorld), save_on_session_end);
     // On the exit edge, never `Update`: the close button's `AppExit` is written in `PostUpdate`.
