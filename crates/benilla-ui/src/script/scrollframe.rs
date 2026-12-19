@@ -9,7 +9,7 @@
 use mlua::{Lua, Table, Value};
 
 use super::binding_abi;
-use super::object::{frame_handle_of, frame_wrapper};
+use super::object::{frame_handle_of, frame_wrapper, getter, Class};
 use super::{event, Model};
 use crate::layout::SIZE_EPS;
 use crate::widget::{FrameHandle, KindState, ScrollFrameState};
@@ -204,20 +204,28 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     m.set(
         "GetVerticalScroll",
-        lua.create_function(|lua, this: Table| {
-            let v = with_scroll(lua, &this, |s| s.vertical)?;
-            let units = script_units(lua);
-            Ok(units.load(units.store(v)))
-        })?,
+        getter(
+            lua,
+            Class::FrameKind(REG_SCROLLFRAME_METHODS),
+            |model, h| {
+                let v = scroll_of(model, h)?.vertical;
+                let units = model.layout_units();
+                Ok(units.load(units.store(v)))
+            },
+        )?,
     )?;
     // The stored range (`0x7917d0` reads `[+0x320]` at `0x791873`) through the getter steps,
     // stale while the frame is hidden or its range unmarked.
     m.set(
         "GetVerticalScrollRange",
-        lua.create_function(|lua, this: Table| {
-            let range = with_scroll(lua, &this, |s| s.range[1])?;
-            Ok(script_units(lua).load(range))
-        })?,
+        getter(
+            lua,
+            Class::FrameKind(REG_SCROLLFRAME_METHODS),
+            |model, h| {
+                let range = scroll_of(model, h)?.range[1];
+                Ok(model.layout_units().load(range))
+            },
+        )?,
     )?;
 
     // ── The horizontal axis ──
@@ -259,18 +267,26 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     m.set(
         "GetHorizontalScroll",
-        lua.create_function(|lua, this: Table| {
-            let v = with_scroll(lua, &this, |s| s.horizontal)?;
-            let units = script_units(lua);
-            Ok(units.load(units.store(v)))
-        })?,
+        getter(
+            lua,
+            Class::FrameKind(REG_SCROLLFRAME_METHODS),
+            |model, h| {
+                let v = scroll_of(model, h)?.horizontal;
+                let units = model.layout_units();
+                Ok(units.load(units.store(v)))
+            },
+        )?,
     )?;
     m.set(
         "GetHorizontalScrollRange",
-        lua.create_function(|lua, this: Table| {
-            let range = with_scroll(lua, &this, |s| s.range[0])?;
-            Ok(script_units(lua).load(range))
-        })?,
+        getter(
+            lua,
+            Class::FrameKind(REG_SCROLLFRAME_METHODS),
+            |model, h| {
+                let range = scroll_of(model, h)?.range[0];
+                Ok(model.layout_units().load(range))
+            },
+        )?,
     )?;
     // UpdateScrollChildRect() (`0x7918b0`) marks the range and does nothing else (`0x791943`):
     // the frame's next update while shown recomputes it.
@@ -281,6 +297,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.set_named_registry_value(REG_SCROLLFRAME_METHODS, m)?;
     Ok(())
+}
+
+/// The scroll state of frame `h`, read-only, for a [`getter`].
+fn scroll_of(model: &Model, h: crate::widget::FrameHandle) -> mlua::Result<&ScrollFrameState> {
+    match model.arena.frame(h).map(|f| &f.kind_state) {
+        Some(KindState::Scroll(s)) => Ok(s),
+        Some(_) => Err(mlua::Error::runtime(crate::script::object::ERR_WRONG_TYPE)),
+        None => Err(mlua::Error::runtime("stale frame handle")),
+    }
 }
 
 /// The screen-scale cells the range getters convert through (`0x7916f0`, `0x7917d0`).
@@ -312,6 +337,17 @@ fn fire_scroll(lua: &Lua, this: &Table, script: &str, value: f64) -> mlua::Resul
             .record_lua_error(&e);
     }
     Ok(())
+}
+
+/// Note the frame's size ([`see_size`]) and say whether [`update`] then has nothing to do: no
+/// range marked.
+pub(super) fn idle(model: &mut Model, h: FrameHandle) -> bool {
+    let rect = model.frame_rects.get(&h).copied();
+    let Some(s) = scroll_state(model, h) else {
+        return false;
+    };
+    see_size(s, rect, SIZE_EPS);
+    !s.range_dirty
 }
 
 /// The frame's update (`0x787140`, the walk's slot after its `OnUpdate`), so only while shown. A
@@ -385,7 +421,7 @@ fn scroll_state(model: &mut Model, h: FrameHandle) -> Option<&mut ScrollFrameSta
 /// Note the frame's resolved size in layout units; a change since the last note marks the range, by
 /// the width or height move that fires `OnSizeChanged` ([`crate::layout::size_changed`] at `eps`,
 /// [`crate::layout::SIZE_EPS`]). No rect, no note.
-fn see_size(s: &mut ScrollFrameState, rect: Option<crate::layout::Rect>, eps: f64) {
+pub(super) fn see_size(s: &mut ScrollFrameState, rect: Option<crate::layout::Rect>, eps: f64) {
     let Some(r) = rect else { return };
     let size = [r.width(), r.height()];
     let moved = |i: usize| (f64::from(size[i]) - f64::from(s.seen_size[i])).abs() >= eps;
