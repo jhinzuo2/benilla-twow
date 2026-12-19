@@ -328,6 +328,9 @@ pub struct ModelAnimation {
     pub bounds_max: [f32; 3],
     /// `frequency` (`+0x14`): this variation's weight in the per-play roll (`0x7121a0`).
     pub frequency: u16,
+    /// `variationNext` (`+0x40`): the file slot of the id's next variation, `None` at the chain's
+    /// end (−1). The per-play roll walks this chain (`0x7121a0`), not every slot sharing the id.
+    pub variation_next: Option<usize>,
     /// The replay range (`+0x18`/`+0x1c`): each arm rolls a play count
     /// `R = max(1, min + ⌊rand·(max−min)/32768⌋)` (`0x712692..0x7126cd`) into the play window
     /// (`0x7126d8`); a looping sequence ignores it (`0x7145f1`).
@@ -450,12 +453,23 @@ impl<T: super::key_anim::Lerp + PartialEq> ChannelTrack<T> {
             .map_or((0, last), |&(lo, hi)| (lo as usize, hi as usize));
         let at = |t| super::key_anim::sample_window(&self.keys, self.step, lo, hi, t);
         let rebase = |ts: u32| (ts.saturating_sub(start)) as f32 / 1000.0;
-        let in_band: Vec<(u32, T)> = self
+        let mut in_band: Vec<(u32, T)> = self
             .keys
             .iter()
             .copied()
             .filter(|&(ts, _)| ts >= start && ts <= end)
             .collect();
+        // Keys that share a timestamp read as the run's last one: the reference takes the last
+        // window key at or before `t` (`0x713d50`). Kept apart, Bevy's curve refuses the
+        // duplicate time and the bone falls back to its bind pose, though the reference holds
+        // the value (a one-frame constant track authors both keys at one time).
+        in_band.dedup_by(|later, earlier| {
+            let same = later.0 == earlier.0;
+            if same {
+                *earlier = *later;
+            }
+            same
+        });
         let Some(&(first_ms, first_v)) = in_band.first() else {
             // An empty band holds the window's value; two keys only when the bracket lerp moves.
             let head = match at(start) {
@@ -637,6 +651,9 @@ pub fn parse_m2_animations(b: &[u8]) -> Vec<ModelAnimation> {
         ];
         let bounds_radius = le_f32(b, rec + 0x3c);
         let frequency = le_u16(b, rec + 0x14);
+        // Deviation: any negative word ends the chain, because the reference ends it only on 0xffff
+        // (`0x7124d4`) and indexes any other value unchecked (`0x7124b6`), past its table.
+        let variation_next = usize::try_from(le_u16(b, rec + 0x40) as i16).ok();
         let (min_replay, max_replay) = (le_u32(b, rec + 0x18), le_u32(b, rec + 0x1c));
         let duration = end.saturating_sub(start) as f32 / 1000.0;
         if duration <= 0.0 {
@@ -688,6 +705,7 @@ pub fn parse_m2_animations(b: &[u8]) -> Vec<ModelAnimation> {
             bounds_min: bmin,
             bounds_max: bmax,
             frequency,
+            variation_next,
             min_replay,
             max_replay,
             bones,
@@ -786,6 +804,31 @@ pub fn parse_m2_global_sequence_bones(b: &[u8]) -> Vec<GlobalSeqBone> {
 mod tests {
     use super::*;
 
+    /// A one-frame constant track authors two keys at one time (a helm's translation, both at
+    /// 3333 ms): the band holds one key, the run's last as the reference samples it
+    /// (`0x713d50`), not two that a curve refuses and drops to the bind pose.
+    #[test]
+    fn same_time_keys_hold_the_runs_last_value() {
+        let track = ChannelTrack {
+            step: false,
+            gseq: 0xffff,
+            ranges: vec![(0, 1)],
+            keys: vec![(3333, [0.01, 0.0, -0.195]), (3333, [0.02, 0.0, -0.195])],
+        };
+        assert_eq!(track.band(0, 3333, 6666), vec![(0.0, [0.02, 0.0, -0.195])]);
+        // A later key still follows the run.
+        let track = ChannelTrack {
+            step: false,
+            gseq: 0xffff,
+            ranges: vec![(0, 2)],
+            keys: vec![(0, [0.0; 3]), (0, [1.0, 0.0, 0.0]), (1000, [2.0, 0.0, 0.0])],
+        };
+        assert_eq!(
+            track.band(0, 0, 1000),
+            vec![(0.0, [1.0, 0.0, 0.0]), (1.0, [2.0, 0.0, 0.0])]
+        );
+    }
+
     #[test]
     fn hostile_event_and_key_counts_reserve_only_what_the_file_holds() {
         let mut b = vec![0u8; 0x11c];
@@ -823,6 +866,28 @@ mod tests {
             assert!(parse_m2_cch_marker(b).is_none(), "{len} bytes");
             assert!(parse_m2_animations(b).is_empty(), "{len} bytes");
         }
+    }
+
+    /// `variationNext` is the word at `+0x40` (`0x7124cf`), not `aliasNext` beside it: slot 0
+    /// links to 2, the end mark `0xffff` is `None`, and so is any other negative word.
+    #[test]
+    fn variation_next_is_the_sequence_word_at_0x40() {
+        let mut b = vec![0u8; 0x11c];
+        b[0..4].copy_from_slice(b"MD20");
+        b[0x1c..0x20].copy_from_slice(&3u32.to_le_bytes());
+        b[0x20..0x24].copy_from_slice(&0x11cu32.to_le_bytes());
+        for (next, alias) in [(2u16, 1u16), (0xffff, 0), (0x8000, 2)] {
+            let mut rec = [0u8; 0x44];
+            rec[0x08..0x0c].copy_from_slice(&1000u32.to_le_bytes());
+            rec[0x40..0x42].copy_from_slice(&next.to_le_bytes());
+            rec[0x42..0x44].copy_from_slice(&alias.to_le_bytes());
+            b.extend_from_slice(&rec);
+        }
+        let links: Vec<_> = parse_m2_animations(&b)
+            .iter()
+            .map(|a| a.variation_next)
+            .collect();
+        assert_eq!(links, [Some(2), None, None]);
     }
 
     /// `HumanMale.m2`'s one global-sequence bone, the eyelid (75), scales 0 (open) to 1 (shut).

@@ -25,10 +25,11 @@ fn turning_model() -> benilla_assets::ModelAnimations {
         arm_nodes: None,
         upper_node: None,
         frequency,
+        variation_next: None,
         replay: (0, 0),
         poses_bones: true,
     };
-    benilla_assets::ModelAnimations {
+    let mut anims = benilla_assets::ModelAnimations {
         graph: Handle::default(),
         clips: vec![
             clip(ANIM_STAND, 1, 0.5, 1), // the head, all but unreachable by the roll
@@ -42,7 +43,9 @@ fn turning_model() -> benilla_assets::ModelAnimations {
         global_bones: Vec::new(),
         first_seq: None,
         pose: Default::default(),
-    }
+    };
+    benilla_assets::ModelAnimations::link_variations_in_order(&mut anims.clips);
+    anims
 }
 
 fn node(n: usize) -> AnimationNodeIndex {
@@ -1115,6 +1118,20 @@ fn a_file_replaces_the_copy_and_a_later_set_unit_replaces_the_file() {
     let c = h.script().character_pane(pane).unwrap();
     assert!(c.copy.is_some(), "the copy took the slot");
     assert_eq!(h.drawn().len(), 1);
+}
+
+/// The pane block's layers pass 63 once some 35 panes draw at once (a raid's worth of portrait
+/// frames): each stays a layer of its own, on no other pane's and not the world's.
+#[test]
+fn a_pane_layer_past_the_inline_block_is_its_own() {
+    let last_inline = pane_layers(63);
+    let first_heap = pane_layers(64);
+    assert!(first_heap.intersects(&pane_layers(64)));
+    assert!(!first_heap.intersects(&pane_layers(65)));
+    assert!(!first_heap.intersects(&last_inline));
+    assert!(!first_heap.intersects(&RenderLayers::layer(0)));
+    // The block reaches it: its base lies under 64.
+    assert!(pane_layers(PANE_LAYER_BASE).intersects(&RenderLayers::layer(PANE_LAYER_BASE)));
 }
 
 /// The dressing room on the player (`DressUpFrame.lua:5`) wears the room's assembly, the
